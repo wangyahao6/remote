@@ -41,7 +41,8 @@ HRESULT Viewer::open(HWND window, const std::wstring& xml, const std::wstring& k
                 handler(event, args);
             }
         }))) return result;
-    diagnostics_.open(viewer_.get());
+    const HRESULT channelResult = diagnostics_.open(viewer_.get());
+    if (FAILED(channelResult)) OutputDebugStringW(L"Viewer continues with the diagnostic channel disabled.\n");
     RECT area{};
     GetClientRect(window, &area);
     if (FAILED(result = object_->DoVerb(OLEIVERB_INPLACEACTIVATE, nullptr, &site_, 0, window,
