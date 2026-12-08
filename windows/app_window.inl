@@ -117,7 +117,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int show) {
     WSADATA data{};
     HRESULT oleResult = OleInitialize(nullptr);
     if (FAILED(oleResult)) {
@@ -132,6 +132,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     int result = 1;
     {
         App app;
+        app.startupArguments = arguments;
         WNDCLASSW cls{};
         cls.lpfnWndProc = windowProc;
         cls.hInstance = instance;

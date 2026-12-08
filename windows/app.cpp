@@ -1,6 +1,7 @@
 #include "sharer.h"
 #include "profile.h"
 #include "desktop_tools.h"
+#include "elevation.h"
 #include "tunnel.h"
 #include "viewer.h"
 
@@ -28,6 +29,7 @@ std::wstring text(HWND field) {
 struct App {
     HWND remember{}, diagnostic{};
     HMENU tools{};
+    PCWSTR startupArguments = L"";
     HWND window{}, address{}, port{}, key{}, start{}, control{}, newKey{}, monitor{}, status{}, panel{};
     Tunnel tunnel;
     Sharer sharer;
@@ -65,11 +67,16 @@ struct App {
         remember = child(L"BUTTON", L"记住连接", WS_TABSTOP | BS_AUTOCHECKBOX,
                          370, 12, 125, 25, rememberId);
         RelayConfig saved{};
-        if (loadProfile(sharing, saved)) {
+        bool remembered = true;
+        ElevationTransfer transfer;
+        const bool handoff = sharing && *startupArguments;
+        const bool loaded = handoff ? transfer.receive(startupArguments, saved, remembered)
+                                    : loadProfile(sharing, saved);
+        if (loaded) {
             SetWindowTextW(address, saved.address.c_str());
             SetWindowTextW(port, std::to_wstring(saved.port).c_str());
             SetWindowTextW(key, saved.key.c_str());
-            SendMessageW(remember, BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageW(remember, BM_SETCHECK, remembered ? BST_CHECKED : BST_UNCHECKED, 0);
         }
         if (sharing) {
             newKey = child(L"BUTTON", L"生成并复制密钥", WS_TABSTOP, 368, 44, 134, 27, newKeyId);
@@ -83,6 +90,9 @@ struct App {
                            sharing ? 412 : 290, 79, 100, 27, diagnosticId);
         status = child(L"STATIC", sharing ? L"已停止分享。" : L"尚未连接。", 0, 12, 116, 600, 37);
         if (!sharing) panel = child(L"STATIC", L"", SS_BLACKRECT | WS_CLIPCHILDREN, 12, 155, 1, 1);
+        if (handoff && (!loaded || !transfer.acknowledge())) {
+            show(L"未能确认提权配置传递，请核对连接配置。");
+        }
         refreshButtons();
         SetTimer(window, 1, 150, nullptr);
     }
@@ -187,9 +197,19 @@ struct App {
             break;
         }
         case mapId: mapSharedFolder(window); break;
-        case elevateId:
-            if (sharing && !active && relaunchElevated(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+        case elevateId: {
+            if (!sharing || active) break;
+            RelayConfig config{text(address), net::port(text(port)), text(key)};
+            if (!net::validAddress(config.address) || !config.port || !net::validKey(config.key)) {
+                show(L"请先填写有效的中转地址、端口和密钥，再以管理员身份打开。");
+                break;
+            }
+            opening = true;
+            bool launched = relaunchElevated(window, config, SendMessageW(remember, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            opening = false;
+            if (launched) PostMessageW(window, WM_CLOSE, 0, 0);
             break;
+        }
         case diagnosticId: diagnose(); break;
         case newKeyId: makeKey(); break;
         case rememberId:
