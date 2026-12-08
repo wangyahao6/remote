@@ -1,6 +1,7 @@
 #include "tunnel.h"
 
 #include <array>
+#include <mstcpip.h>
 
 namespace {
 
@@ -24,7 +25,10 @@ void Tunnel::share(RelayConfig config, unsigned short port, std::string invitati
     running_ = true;
     report(L"正在登记中转……");
     worker_ = std::thread([this, config, port, invitation] {
-        registerShare(config, port, invitation);
+        while (!stop_ && registerShare(config, port, invitation)) {
+            report(L"中转已断开，正在等待重连。");
+            for (int i = 0; i < 20 && !stop_; ++i) Sleep(100);
+        }
         running_ = false;
     });
 }
@@ -62,18 +66,23 @@ ViewerInvitation Tunnel::takeInvitation() {
     return std::exchange(ready_, {});
 }
 
-void Tunnel::registerShare(const RelayConfig& config, unsigned short port,
+bool Tunnel::registerShare(const RelayConfig& config, unsigned short port,
                            const std::string& invitation) {
     auto relay = net::connectTo(config.address, config.port, stop_);
     std::string answer;
     if (!relay || !net::sendLine(relay, command("REGISTER", config), stop_)) {
         report(L"无法连接中转，请检查地址、端口和网络。");
-        return;
+        return true;
     }
     if (!net::readLine(relay, answer, stop_, net::deadline()) || answer != "OK") {
         report(reason(answer));
-        return;
+        return answer != "ERR key-in-use";
     }
+    tcp_keepalive keepalive{1, 20000, 3000};
+    DWORD bytes = 0;
+    WSAIoctl(relay.get(), SIO_KEEPALIVE_VALS, &keepalive, sizeof(keepalive),
+             nullptr, 0, &bytes, nullptr, nullptr);
+    net::Stop attemptStop{false};
     report(L"分享已开启，等待主控连接。");
     struct Slot {
         std::thread worker;
@@ -88,31 +97,32 @@ void Tunnel::registerShare(const RelayConfig& config, unsigned short port,
             if (slot.worker.joinable()) slot.worker.join();
             slot.active = true;
             auto* active = &slot.active;
-            slot.worker = std::thread([this, &config, port, &invitation, ticket, active] {
-                serveViewer(config, port, invitation, ticket);
+            slot.worker = std::thread([this, &config, port, &invitation, ticket, active, &attemptStop] {
+                serveViewer(config, port, invitation, ticket, attemptStop);
                 *active = false;
             });
             break;
         }
     }
-    bool cancelled = stop_.exchange(true);
+    attemptStop = true;
     for (auto& slot : slots) if (slot.worker.joinable()) slot.worker.join();
-    if (!cancelled) report(L"中转连接已断开，请重新开启分享。");
+    return !stop_;
 }
 
 void Tunnel::serveViewer(const RelayConfig& config, unsigned short port,
-                         const std::string& invitation, const std::string& ticket) {
-    auto local = net::connectTo(L"127.0.0.1", port, stop_);
+                         const std::string& invitation, const std::string& ticket,
+                         const net::Stop& attemptStop) {
+    auto local = net::connectTo(L"127.0.0.1", port, attemptStop);
     if (!local) return;
-    auto relay = net::connectTo(config.address, config.port, stop_);
+    auto relay = net::connectTo(config.address, config.port, attemptStop);
     std::string answer;
-    if (!relay || !net::sendLine(relay, command("ATTACH", config) + " " + ticket, stop_) ||
-        !net::readLine(relay, answer, stop_, net::deadline()) || answer != "OK") return;
+    if (!relay || !net::sendLine(relay, command("ATTACH", config) + " " + ticket, attemptStop) ||
+        !net::readLine(relay, answer, attemptStop, net::deadline()) || answer != "OK") return;
     auto size = htonl(static_cast<u_long>(invitation.size()));
     auto until = net::deadline();
-    if (net::sendAll(relay, reinterpret_cast<const char*>(&size), sizeof(size), stop_, until) &&
-        net::sendAll(relay, invitation.data(), invitation.size(), stop_, until)) {
-        net::bridge(relay, local, stop_);
+    if (net::sendAll(relay, reinterpret_cast<const char*>(&size), sizeof(size), attemptStop, until) &&
+        net::sendAll(relay, invitation.data(), invitation.size(), attemptStop, until)) {
+        net::bridge(relay, local, attemptStop);
     }
 }
 

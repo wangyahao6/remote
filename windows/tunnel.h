@@ -28,10 +28,10 @@ public:
 
 private:
     void report(const std::wstring& status);
-    void registerShare(const RelayConfig& config, unsigned short port, const std::string& invitation);
+    bool registerShare(const RelayConfig& config, unsigned short port, const std::string& invitation);
     void connectViewer(const RelayConfig& config);
     void serveViewer(const RelayConfig& config, unsigned short port, const std::string& invitation,
-                     const std::string& ticket);
+                     const std::string& ticket, const net::Stop& attemptStop);
     net::Stop stop_{false};
     net::Stop running_{false};
     std::thread worker_;
