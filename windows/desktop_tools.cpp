@@ -37,7 +37,16 @@ bool relaunchElevated(HWND owner, const RelayConfig& config, bool remember) {
     if (ShellExecuteExW(&launch)) {
         Handle child(launch.hProcess);
         if (child && ElevationTransfer::deliver(pipe.get(), child.get(), config, remember)) return true;
-        MessageBoxW(owner, L"管理员进程未确认收到配置，原窗口仍可使用。", L"管理员启动", MB_ICONWARNING);
+        // Break the handoff first so the child can exit even if we lack PROCESS_TERMINATE.
+        pipe.reset();
+        bool exited = !child || WaitForSingleObject(child.get(), 200) == WAIT_OBJECT_0;
+        if (!exited) {
+            TerminateProcess(child.get(), ERROR_CANCELLED);
+            exited = WaitForSingleObject(child.get(), 1000) == WAIT_OBJECT_0;
+        }
+        MessageBoxW(owner, exited ? L"管理员进程未完成配置交接，原窗口仍可使用。"
+                                  : L"配置交接失败，尚未确认管理员进程退出。原窗口仍可使用。",
+                    L"管理员启动", MB_ICONWARNING);
         return false;
     }
     DWORD error = GetLastError();

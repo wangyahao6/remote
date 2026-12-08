@@ -124,7 +124,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     if (!app) return DefWindowProcW(window, message, wParam, lParam);
     switch (message) {
-    case WM_CREATE: app->create(); return 0;
+    case WM_CREATE: return app->create() ? 0 : -1;
     case WM_SIZE: app->resize(); return 0;
     case WM_COMMAND: if (HIWORD(wParam) == BN_CLICKED) app->command(LOWORD(wParam)); return 0;
     case WM_TIMER: app->update(); return 0;

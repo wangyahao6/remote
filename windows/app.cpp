@@ -47,7 +47,7 @@ struct App {
         return result;
     }
 
-    void create() {
+    bool create() {
         HMENU menu = CreateMenu();
         tools = CreatePopupMenu();
         AppendMenuW(tools, MF_STRING, mapId, L"映射网络驱动器");
@@ -69,13 +69,15 @@ struct App {
         RelayConfig saved{};
         bool remembered = true;
         ElevationTransfer transfer;
-        const bool handoff = sharing && *startupArguments;
+        const bool handoff = sharing && ElevationTransfer::requested(startupArguments);
         const bool loaded = handoff ? transfer.receive(startupArguments, saved, remembered)
                                     : loadProfile(sharing, saved);
+        if (handoff && !loaded) return false;
         if (loaded) {
-            SetWindowTextW(address, saved.address.c_str());
-            SetWindowTextW(port, std::to_wstring(saved.port).c_str());
-            SetWindowTextW(key, saved.key.c_str());
+            const bool applied = SetWindowTextW(address, saved.address.c_str()) &&
+                SetWindowTextW(port, std::to_wstring(saved.port).c_str()) &&
+                SetWindowTextW(key, saved.key.c_str());
+            if (handoff && (!applied || !remember)) return false;
             SendMessageW(remember, BM_SETCHECK, remembered ? BST_CHECKED : BST_UNCHECKED, 0);
         }
         if (sharing) {
@@ -91,11 +93,13 @@ struct App {
         if (!sharing) batch = child(L"BUTTON", L"运行状态批处理", WS_TABSTOP, 394, 79, 118, 27, batchId);
         status = child(L"STATIC", sharing ? L"已停止分享。" : L"尚未连接。", 0, 12, 116, 600, 37);
         if (!sharing) panel = child(L"STATIC", L"", SS_BLACKRECT | WS_CLIPCHILDREN, 12, 155, 1, 1);
-        if (handoff && (!loaded || !transfer.acknowledge())) {
-            show(L"未能确认提权配置传递，请核对连接配置。");
+        if (!SetTimer(window, 1, 150, nullptr)) return false;
+        if (handoff && (!start || !status || !transfer.acknowledge())) {
+            KillTimer(window, 1);
+            return false;
         }
         refreshButtons();
-        SetTimer(window, 1, 150, nullptr);
+        return true;
     }
 
     void show(const std::wstring& message) { SetWindowTextW(status, message.c_str()); }

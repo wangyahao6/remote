@@ -9,6 +9,9 @@ namespace {
 
 constexpr auto prefix = std::wstring_view(L"--elevated-config ");
 constexpr DWORD windowMs = 5000;
+constexpr char receivedConfig = 'K';
+constexpr char confirmed = 'C';
+constexpr char ready = 'R';
 
 struct Payload {
     wchar_t address[16]{};
@@ -69,7 +72,9 @@ bool ElevationTransfer::deliver(HANDLE pipe, HANDLE child, const RelayConfig& co
             payload.remember = remember;
             char ack = 0;
             return writeMessage(pipe, &payload, sizeof(payload)) &&
-                   readMessage(pipe, &ack, sizeof(ack), until) && ack == 'K';
+                   readMessage(pipe, &ack, sizeof(ack), until) && ack == receivedConfig &&
+                   writeMessage(pipe, &confirmed, sizeof(confirmed)) &&
+                   readMessage(pipe, &ack, sizeof(ack), until) && ack == ready;
         }
         DWORD error = GetLastError();
         if (error == ERROR_NO_DATA) DisconnectNamedPipe(pipe);
@@ -77,6 +82,11 @@ bool ElevationTransfer::deliver(HANDLE pipe, HANDLE child, const RelayConfig& co
         Sleep(20);
     }
     return false;
+}
+
+bool ElevationTransfer::requested(PCWSTR arguments) {
+    const std::wstring_view input(arguments);
+    return input == prefix.substr(0, prefix.size() - 1) || input.substr(0, prefix.size()) == prefix;
 }
 
 bool ElevationTransfer::receive(PCWSTR arguments, RelayConfig& config, bool& remember) {
@@ -111,6 +121,8 @@ bool ElevationTransfer::receive(PCWSTR arguments, RelayConfig& config, bool& rem
 }
 
 bool ElevationTransfer::acknowledge() {
-    const char ack = 'K';
-    return pipe_ && writeMessage(pipe_.get(), &ack, sizeof(ack));
+    char confirmation = 0;
+    return pipe_ && writeMessage(pipe_.get(), &receivedConfig, sizeof(receivedConfig)) &&
+           readMessage(pipe_.get(), &confirmation, sizeof(confirmation), GetTickCount64() + windowMs) &&
+           confirmation == confirmed && writeMessage(pipe_.get(), &ready, sizeof(ready));
 }
