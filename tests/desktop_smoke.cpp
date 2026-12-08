@@ -18,13 +18,20 @@ const char sample[] =
 bool primitives() {
     std::wstring xml = fromUtf8(sample), rewritten;
     unsigned short port = 0;
-    if (FAILED(invitationPort(xml, port)) || port != 7788 ||
+    auto listener = net::localListener(port);
+    net::Endpoint endpoint;
+    auto advertised = xml;
+    advertised.insert(advertised.find(L"</T>"), L"<L N=\"example.invalid\" P=\"" +
+                      std::to_wstring(port) + L"\"/>");
+    if (!listener || FAILED(invitationEndpoint(advertised, endpoint)) ||
+        endpoint.address != L"127.0.0.1" || endpoint.port != port ||
         FAILED(rewriteInvitation(xml, 49152, rewritten)) ||
-        FAILED(invitationPort(rewritten, port)) || port != 49152 ||
+        rewritten.find(L"N=\"127.0.0.1\"") == std::wstring::npos ||
+        rewritten.find(L"P=\"49152\"") == std::wstring::npos ||
         rewritten.find(L"192.0.2.10") != std::wstring::npos ||
         rewritten.find(L"example.invalid") != std::wstring::npos ||
         rewritten.find(L"KH=\"abc\"") == std::wstring::npos ||
-        SUCCEEDED(invitationPort(L"<!DOCTYPE E><E/>", port))) return false;
+        SUCCEEDED(invitationEndpoint(L"<!DOCTYPE E><E/>", endpoint))) return false;
     Com<IRDPSRAPIViewer> viewer;
     HRESULT result = viewer.create(__uuidof(RDPViewer));
     if (FAILED(result)) std::wcout << errorText(L"Viewer COM activation failed", result) << L'\n';
@@ -49,7 +56,7 @@ bool transport(const std::wstring& address, unsigned short port) {
     auto mock = net::localListener(mockPort);
     if (!mock || !net::validKey(config.key)) return false;
     Tunnel sharer;
-    sharer.share(config, mockPort, sample);
+    sharer.share(config, {L"127.0.0.1", mockPort}, sample);
     auto until = GetTickCount64() + 5000;
     while (sharer.running() && sharer.status() != L"分享已开启，等待主控连接。" &&
            GetTickCount64() < until) Sleep(25);

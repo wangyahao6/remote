@@ -17,7 +17,7 @@ BOOL CALLBACK collectMonitor(HMONITOR, HDC, LPRECT rect, LPARAM argument) {
 
 }
 
-HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string& invitation) {
+HRESULT Sharer::open(const std::wstring& key, net::Endpoint& endpoint, std::string& invitation) {
     HRESULT result = session_.create(__uuidof(RDPSession));
     if (FAILED(result)) return result;
     Com<IRDPSRAPISessionProperties> properties;
@@ -40,7 +40,7 @@ HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string&
         FAILED(result = ticket->get_ConnectionString(connection.out()))) return result;
     if (!connection.get()) return E_UNEXPECTED;
     std::wstring xml(connection.get(), SysStringLen(connection.get()));
-    if (FAILED(result = invitationPort(xml, port))) return result;
+    if (FAILED(result = invitationEndpoint(xml, endpoint))) return result;
     invitation = toUtf8(xml);
     if (invitation.empty() || invitation.size() > net::maxInvitation) return E_INVALIDARG;
     EnumDisplayMonitors(nullptr, nullptr, collectMonitor, reinterpret_cast<LPARAM>(&monitors_));

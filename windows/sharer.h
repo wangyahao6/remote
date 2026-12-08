@@ -7,7 +7,7 @@
 class Sharer {
 public:
     ~Sharer() { close(); }
-    HRESULT open(const std::wstring& key, unsigned short& port, std::string& invitation);
+    HRESULT open(const std::wstring& key, net::Endpoint& endpoint, std::string& invitation);
     HRESULT toggleControl();
     HRESULT nextMonitor();
     std::wstring status() const;

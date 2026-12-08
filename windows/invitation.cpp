@@ -62,22 +62,28 @@ HRESULT replaceAttribute(IXMLDOMElement* element, const wchar_t* name, const wch
 
 }
 
-HRESULT invitationPort(const std::wstring& xml, unsigned short& port) {
+HRESULT invitationEndpoint(const std::wstring& xml, net::Endpoint& endpoint) {
     Com<IXMLDOMDocument2> document;
     Com<IXMLDOMNodeList> addresses;
     HRESULT result = readAddresses(xml, document, addresses);
     if (FAILED(result)) return result;
-    Com<IXMLDOMNode> node;
-    if (addresses->nextNode(node.out()) != S_OK || !node) return E_INVALIDARG;
-    Com<IXMLDOMElement> element;
-    if (FAILED(result = element.query(node.get()))) return result;
+
+    std::vector<unsigned short> ports;
     Bstr attribute(L"P");
-    VARIANT value{};
-    result = element->getAttribute(attribute.get(), &value);
-    port = SUCCEEDED(result) && value.vt == VT_BSTR && value.bstrVal ?
-           net::port(value.bstrVal) : 0;
-    VariantClear(&value);
-    return port ? S_OK : E_INVALIDARG;
+    Com<IXMLDOMNode> node;
+    while ((result = addresses->nextNode(node.out())) == S_OK && node) {
+        Com<IXMLDOMElement> element;
+        if (FAILED(result = element.query(node.get()))) return result;
+        VARIANT value{};
+        result = element->getAttribute(attribute.get(), &value);
+        const auto port = SUCCEEDED(result) && value.vt == VT_BSTR && value.bstrVal ?
+                          net::port(value.bstrVal) : 0;
+        VariantClear(&value);
+        if (FAILED(result)) return result;
+        if (port) ports.push_back(port);
+    }
+    if (FAILED(result)) return result;
+    return ports.empty() ? E_INVALIDARG : net::findLocalListener(ports, endpoint);
 }
 
 HRESULT rewriteInvitation(const std::wstring& xml, unsigned short port, std::wstring& output) {

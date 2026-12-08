@@ -7,6 +7,7 @@
 #include <atomic>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace net {
 
@@ -27,6 +28,13 @@ public:
 private:
     SOCKET value_;
 };
+
+struct Endpoint {
+    std::wstring address;
+    unsigned short port = 0;
+};
+
+HRESULT findLocalListener(const std::vector<unsigned short>& ports, Endpoint& endpoint);
 
 using Stop = std::atomic_bool;
 constexpr size_t maxInvitation = 64 * 1024;

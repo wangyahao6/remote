@@ -54,5 +54,5 @@ private:
 std::wstring fromUtf8(const std::string& value);
 std::string toUtf8(const std::wstring& value);
 std::wstring errorText(const wchar_t* action, HRESULT error);
-HRESULT invitationPort(const std::wstring& xml, unsigned short& port);
+HRESULT invitationEndpoint(const std::wstring& xml, net::Endpoint& endpoint);
 HRESULT rewriteInvitation(const std::wstring& xml, unsigned short port, std::wstring& output);

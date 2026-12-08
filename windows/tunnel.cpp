@@ -19,13 +19,13 @@ std::wstring reason(const std::string& answer) {
 
 }
 
-void Tunnel::share(RelayConfig config, unsigned short port, std::string invitation) {
+void Tunnel::share(RelayConfig config, net::Endpoint endpoint, std::string invitation) {
     close();
     stop_ = false;
     running_ = true;
     report(L"正在登记中转……");
-    worker_ = std::thread([this, config, port, invitation] {
-        while (!stop_ && registerShare(config, port, invitation)) {
+    worker_ = std::thread([this, config, endpoint, invitation] {
+        while (!stop_ && registerShare(config, endpoint, invitation)) {
             report(L"中转已断开，正在等待重连。");
             for (int i = 0; i < 20 && !stop_; ++i) Sleep(100);
         }
@@ -66,7 +66,7 @@ ViewerInvitation Tunnel::takeInvitation() {
     return std::exchange(ready_, {});
 }
 
-bool Tunnel::registerShare(const RelayConfig& config, unsigned short port,
+bool Tunnel::registerShare(const RelayConfig& config, const net::Endpoint& endpoint,
                            const std::string& invitation) {
     auto relay = net::connectTo(config.address, config.port, stop_);
     std::string answer;
@@ -97,8 +97,8 @@ bool Tunnel::registerShare(const RelayConfig& config, unsigned short port,
             if (slot.worker.joinable()) slot.worker.join();
             slot.active = true;
             auto* active = &slot.active;
-            slot.worker = std::thread([this, &config, port, &invitation, ticket, active, &attemptStop] {
-                serveViewer(config, port, invitation, ticket, attemptStop);
+            slot.worker = std::thread([this, &config, &endpoint, &invitation, ticket, active, &attemptStop] {
+                serveViewer(config, endpoint, invitation, ticket, attemptStop);
                 *active = false;
             });
             break;
@@ -109,10 +109,10 @@ bool Tunnel::registerShare(const RelayConfig& config, unsigned short port,
     return !stop_;
 }
 
-void Tunnel::serveViewer(const RelayConfig& config, unsigned short port,
+void Tunnel::serveViewer(const RelayConfig& config, const net::Endpoint& endpoint,
                          const std::string& invitation, const std::string& ticket,
                          const net::Stop& attemptStop) {
-    auto local = net::connectTo(L"127.0.0.1", port, attemptStop);
+    auto local = net::connectTo(endpoint.address, endpoint.port, attemptStop);
     if (!local) return;
     auto relay = net::connectTo(config.address, config.port, attemptStop);
     std::string answer;

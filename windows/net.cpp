@@ -1,5 +1,7 @@
 #include "net.h"
 
+#include <iphlpapi.h>
+
 #include <bcrypt.h>
 
 #include <array>
@@ -30,6 +32,45 @@ bool nonblocking(SOCKET socket) {
     return ioctlsocket(socket, FIONBIO, &enabled) == 0;
 }
 
+}
+
+HRESULT findLocalListener(const std::vector<unsigned short>& ports, Endpoint& endpoint) {
+    DWORD size = 0;
+    std::vector<DWORD> buffer;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const DWORD result = GetExtendedTcpTable(buffer.empty() ? nullptr : buffer.data(), &size,
+            FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        if (result == ERROR_INSUFFICIENT_BUFFER) {
+            buffer.resize((size + sizeof(DWORD) - 1) / sizeof(DWORD));
+            size = static_cast<DWORD>(buffer.size() * sizeof(DWORD));
+            continue;
+        }
+        if (result != NO_ERROR) return HRESULT_FROM_WIN32(result);
+        const auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buffer.data());
+        const DWORD process = GetCurrentProcessId();
+        Endpoint candidate;
+        for (auto port : ports) {
+            for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+                const auto& row = table->table[i];
+                if (row.dwOwningPid != process || ntohs(static_cast<u_short>(row.dwLocalPort)) != port) {
+                    continue;
+                }
+                if (row.dwLocalAddr == INADDR_ANY || row.dwLocalAddr == htonl(INADDR_LOOPBACK)) {
+                    endpoint = {L"127.0.0.1", port};
+                    return S_OK;
+                }
+                if (candidate.port) continue;
+                IN_ADDR address{};
+                address.s_addr = row.dwLocalAddr;
+                wchar_t text[INET_ADDRSTRLEN]{};
+                if (InetNtopW(AF_INET, &address, text, INET_ADDRSTRLEN)) candidate = {text, port};
+            }
+        }
+        if (!candidate.port) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        endpoint = std::move(candidate);
+        return S_OK;
+    }
+    return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
 }
 
 ULONGLONG deadline() { return GetTickCount64() + 15000; }

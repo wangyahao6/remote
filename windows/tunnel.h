@@ -19,7 +19,7 @@ struct ViewerInvitation {
 class Tunnel {
 public:
     ~Tunnel() { close(); }
-    void share(RelayConfig config, unsigned short port, std::string invitation);
+    void share(RelayConfig config, net::Endpoint endpoint, std::string invitation);
     void view(RelayConfig config);
     void close();
     bool running() const { return running_; }
@@ -28,9 +28,9 @@ public:
 
 private:
     void report(const std::wstring& status);
-    bool registerShare(const RelayConfig& config, unsigned short port, const std::string& invitation);
+    bool registerShare(const RelayConfig& config, const net::Endpoint& endpoint, const std::string& invitation);
     void connectViewer(const RelayConfig& config);
-    void serveViewer(const RelayConfig& config, unsigned short port, const std::string& invitation,
+    void serveViewer(const RelayConfig& config, const net::Endpoint& endpoint, const std::string& invitation,
                      const std::string& ticket, const net::Stop& attemptStop);
     net::Stop stop_{false};
     net::Stop running_{false};

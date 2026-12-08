@@ -163,15 +163,15 @@ struct App {
             MessageBoxW(window, L"无法保存连接，本次仍可使用。", title, MB_ICONWARNING);
         }
         if (sharing) {
-            unsigned short localPort = 0;
+            net::Endpoint endpoint;
             std::string invitation;
-            HRESULT result = sharer.open(config.key, localPort, invitation);
+            HRESULT result = sharer.open(config.key, endpoint, invitation);
             if (FAILED(result)) {
                 sharer.close();
                 show(errorText(L"无法启动 Windows 桌面分享，请在已登录的 Windows 桌面重试", result));
                 return;
             }
-            tunnel.share(std::move(config), localPort, std::move(invitation));
+            tunnel.share(std::move(config), std::move(endpoint), std::move(invitation));
         } else {
             viewKey = config.key;
             tunnel.view(std::move(config));
