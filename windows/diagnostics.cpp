@@ -175,7 +175,7 @@ void Diagnostics::receiveReply(std::wstring_view type, unsigned long long id, st
     replyDeadline_ = 0;
 }
 
-Diagnostics::Pending Diagnostics::pendingRequest() const {
+Diagnostics::Pending Diagnostics::pending() const {
     return !batch_.running() && GetTickCount64() < requestDeadline_ ? incoming_ : Pending{};
 }
 
@@ -187,7 +187,7 @@ HRESULT Diagnostics::complete(const wchar_t* type, const std::wstring& payload) 
 }
 
 HRESULT Diagnostics::answer(Pending expected, bool approved) {
-    auto current = pendingRequest();
+    auto current = pending();
     if (current.attendee < 0 || current.attendee != expected.attendee || current.id != expected.id) {
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     }

@@ -40,10 +40,7 @@ public:
     void remove(long attendee);
     void receive(const DISPPARAMS& args, bool sharing);
     HRESULT request(Task task);
-    Pending pendingRequest() const;
-    long pending() const { return pendingRequest().attendee; }
-    HRESULT request() { return request(Task::report); }
-    HRESULT answer(bool approved) { return answer(pendingRequest(), approved); }
+    Pending pending() const;
     HRESULT answer(Pending expected, bool approved);
     void tick();
     HRESULT control(long attendee, const wchar_t* status);

@@ -16,7 +16,7 @@ constexpr bool sharing = true;
 constexpr bool sharing = false;
 #endif
 
-enum { startId = 100, controlId, newKeyId, monitorId, rememberId, diagnosticId, mapId, elevateId };
+enum { startId = 100, controlId, newKeyId, monitorId, rememberId, diagnosticId, mapId, elevateId, batchId };
 constexpr auto windowClass = L"CourseRemoteDesktop";
 constexpr auto title = sharing ? L"远程桌面 · 被控端" : L"远程桌面 · 主控端";
 
@@ -27,14 +27,14 @@ std::wstring text(HWND field) {
 }
 
 struct App {
-    HWND remember{}, diagnostic{};
+    HWND remember{}, diagnostic{}, batch{};
     HMENU tools{};
     PCWSTR startupArguments = L"";
     HWND window{}, address{}, port{}, key{}, start{}, control{}, newKey{}, monitor{}, status{}, panel{};
     Tunnel tunnel;
     Sharer sharer;
     Viewer viewer;
-    std::wstring viewKey, viewerStatus, diagnosticReport;
+    std::wstring viewKey, viewerStatus, controlStatus, diagnosticReport;
     bool active = false, connected = false, viewerEnded = false, opening = false;
 
     HWND child(const wchar_t* type, const wchar_t* label, DWORD style, int x, int y,
@@ -86,8 +86,9 @@ struct App {
                       12, 79, 148, 27, startId);
         control = child(L"BUTTON", sharing ? L"批准控制" : L"申请键鼠控制", WS_TABSTOP,
                         169, 79, 112, 27, controlId);
-        diagnostic = child(L"BUTTON", sharing ? L"处理诊断" : L"请求诊断", WS_TABSTOP,
+        diagnostic = child(L"BUTTON", sharing ? L"处理请求" : L"请求诊断", WS_TABSTOP,
                            sharing ? 412 : 290, 79, 100, 27, diagnosticId);
+        if (!sharing) batch = child(L"BUTTON", L"运行状态批处理", WS_TABSTOP, 394, 79, 118, 27, batchId);
         status = child(L"STATIC", sharing ? L"已停止分享。" : L"尚未连接。", 0, 12, 116, 600, 37);
         if (!sharing) panel = child(L"STATIC", L"", SS_BLACKRECT | WS_CLIPCHILDREN, 12, 155, 1, 1);
         if (handoff && (!loaded || !transfer.acknowledge())) {
@@ -104,8 +105,11 @@ struct App {
         EnableWindow(key, !active);
         if (newKey) EnableWindow(newKey, !active);
         if (monitor) EnableWindow(monitor, active);
+        const bool canRequest = connected && viewer.diagnostics().available() && !viewer.diagnostics().waiting();
         EnableWindow(diagnostic, active && (sharing
-            ? sharer.diagnostics().pending() >= 0 && !sharer.hasGranted() : connected));
+            ? sharer.diagnostics().pending().attendee >= 0 && !sharer.hasGranted() && !sharer.unsafe()
+            : canRequest || !diagnosticReport.empty()));
+        if (batch) EnableWindow(batch, active && canRequest);
         if (!sharing) SetWindowTextW(diagnostic, diagnosticReport.empty() ? L"请求诊断" : L"复制诊断报告");
         EnableWindow(control, active && (sharing ? sharer.controlAvailable() : connected));
         if (sharing) {
@@ -141,6 +145,7 @@ struct App {
     }
 
     void diagnose();
+    void requestTask(Diagnostics::Task task);
 
     void begin() {
         RelayConfig config{text(address), net::port(text(port)), text(key)};
@@ -176,6 +181,7 @@ struct App {
         sharer.close();
         active = connected = viewerEnded = false;
         viewerStatus.clear();
+        controlStatus.clear();
         viewKey.clear();
         diagnosticReport.clear();
     }
@@ -192,7 +198,7 @@ struct App {
         case controlId: {
             HRESULT result = sharing ? sharer.toggleControl() : viewer.requestControl();
             if (FAILED(result)) show(errorText(L"控制操作失败", result));
-            else if (!sharing) viewerStatus = L"已提交控制申请，请等待被控端批准。";
+            else if (!sharing) controlStatus = L"已提交控制申请，请等待被控端批准。";
             refreshButtons();
             break;
         }
@@ -211,6 +217,7 @@ struct App {
             break;
         }
         case diagnosticId: diagnose(); break;
+        case batchId: requestTask(Diagnostics::Task::batch); break;
         case newKeyId: makeKey(); break;
         case rememberId:
             if (SendMessageW(remember, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
@@ -227,7 +234,7 @@ struct App {
         }
     }
 
-    void onViewer(DISPID id);
+    void onViewer(DISPID id, const DISPPARAMS& values);
     void update();
     void resize();
 };
