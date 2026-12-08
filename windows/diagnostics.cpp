@@ -1,13 +1,35 @@
 #include "diagnostics.h"
 
-#include <string_view>
+#include <limits>
 
 namespace {
 
-constexpr auto requestMessage = L"GET1";
-constexpr auto reportPrefix = std::wstring_view(L"REPORT1\n");
-constexpr auto deniedMessage = L"DENIED1";
 constexpr UINT maxChars = 400;
+constexpr auto version = std::wstring_view(L"D2 ");
+
+std::wstring message(std::wstring_view type, unsigned long long id, const std::wstring& payload = {}) {
+    auto text = std::wstring(version) + std::wstring(type) + L" " + std::to_wstring(id);
+    if (!payload.empty()) text += L" " + payload;
+    return text;
+}
+
+bool parseNumber(std::wstring_view text, unsigned long long& number) {
+    number = 0;
+    if (text.empty() || text.size() > 20) return false;
+    for (wchar_t digit : text) {
+        if (digit < L'0' || digit > L'9' ||
+            number > (std::numeric_limits<unsigned long long>::max() - (digit - L'0')) / 10) return false;
+        number = number * 10 + digit - L'0';
+    }
+    return true;
+}
+
+std::wstring_view takeWord(std::wstring_view& text) {
+    auto end = text.find(L' ');
+    auto word = text.substr(0, end);
+    text.remove_prefix(end == std::wstring_view::npos ? text.size() : end + 1);
+    return word;
+}
 
 std::wstring snapshot() {
     MEMORYSTATUSEX memory{};
@@ -46,13 +68,12 @@ HRESULT Diagnostics::allow(long attendee) {
     return result;
 }
 
-(long attendee) {
-    if (channel_) channel_->SetAccess(attendee, CHANNEL_ACCESS_ENUM_SENDRECEIVE);
-}
-
 void Diagnostics::remove(long attendee) {
     attendees_.erase(attendee);
-    if (requester_ == attendee) requester_ = -1;
+    if (incoming_.attendee != attendee) return;
+    incoming_ = {};
+    batch_.close();
+    requestDeadline_ = 0;
 }
 
 void Diagnostics::receive(const DISPPARAMS& args, bool sharing) {
@@ -72,18 +93,20 @@ void Diagnostics::receive(const DISPPARAMS& args, bool sharing) {
     if (!size || size > maxChars || SysStringByteLen(data) != size * sizeof(wchar_t)) return;
     std::wstring_view body(data, size);
     if (body.find(L'\0') != std::wstring_view::npos) return;
-    if (!sharing && body.substr(0, 3) == L"C2 ") {
-        if (const auto* notice = controlText(body.substr(3)); *notice) controlNotice_ = notice;
+    const auto protocol = takeWord(body);
+    if (!sharing && protocol == L"C2") {
+        if (const auto* notice = controlText(body); *notice) controlNotice_ = notice;
         return;
     }
-    if (sharing && body == requestMessage && values[1].lVal > 0 && pending() < 0) {
-        requester_ = values[1].lVal;
-        requestDeadline_ = GetTickCount64() + 45000;
-    } else if (!sharing && GetTickCount64() < replyDeadline_) {
-        if (body.substr(0, reportPrefix.size()) == reportPrefix) report_ = body.substr(reportPrefix.size());
-        else if (body == deniedMessage) report_ = L"被控端未批准诊断请求。";
-        else return;
-        replyDeadline_ = 0;
+    if (protocol != L"D2") return;
+
+    auto type = takeWord(body);
+    unsigned long long id = 0;
+    if (!parseNumber(takeWord(body), id) || !id) return;
+    if (sharing) {
+        if (body.empty()) receiveRequest(type, id, from);
+    } else {
+        receiveReply(type, id, body);
     }
 }
 
@@ -101,32 +124,107 @@ HRESULT Diagnostics::control(long attendee, const wchar_t* status) {
     return send(std::wstring(L"C2 ") + status, attendee);
 }
 
-HRESULT Diagnostics::request() {
-    if (GetTickCount64() < replyDeadline_) return HRESULT_FROM_WIN32(ERROR_BUSY);
-    HRESULT result = send(requestMessage, CONST_ATTENDEE_ID_HOST);
-    if (SUCCEEDED(result)) replyDeadline_ = GetTickCount64() + 50000;
+void Diagnostics::receiveRequest(std::wstring_view type, unsigned long long id, long from) {
+    tick();
+    auto entry = attendees_.find(from);
+    if (entry == attendees_.end()) return;
+    if (incoming_.attendee == from && incoming_.id == id) return; // Original request still owns this ID.
+    if (id <= entry->second) {
+        send(message(L"STALE", id), from);
+        return;
+    }
+    entry->second = id;
+    if (type != L"GET" && type != L"COURSE_STATUS") {
+        send(message(L"INVALID", id), from);
+    } else if (incoming_.attendee >= 0) {
+        send(message(L"BUSY", id), from);
+    } else {
+        incoming_ = {from, id, type == L"GET" ? Task::report : Task::batch};
+        requestDeadline_ = GetTickCount64() + 45000;
+    }
+}
+
+HRESULT Diagnostics::request(Task task) {
+    if (waiting()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    outgoing_ = task;
+    const auto id = ++requestId_;
+    replyDeadline_ = GetTickCount64() + 80000;
+    HRESULT result = send(message(task == Task::report ? L"GET" : L"COURSE_STATUS", id),
+                          CONST_ATTENDEE_ID_HOST);
+    if (FAILED(result)) replyDeadline_ = 0;
     return result;
 }
 
-long Diagnostics::pending() const {
-    return GetTickCount64() < requestDeadline_ ? requester_ : -1;
+void Diagnostics::receiveReply(std::wstring_view type, unsigned long long id, std::wstring_view payload) {
+    if (!waiting() || id != requestId_ || GetTickCount64() >= replyDeadline_) return;
+    unsigned long long code = 0;
+    if (type == L"REPORT" && outgoing_ == Task::report && !payload.empty()) {
+        report_ = payload;
+        notice_ = L"已收到诊断报告。";
+    } else if ((type == L"DONE" || type == L"FAILED") && outgoing_ == Task::batch &&
+               parseNumber(payload, code) && code <= MAXDWORD) {
+        notice_ = (type == L"DONE" ? L"批处理已结束，退出码 " : L"批处理执行失败，错误码 ") +
+                  std::to_wstring(code) + L"。";
+    } else if (!payload.empty()) {
+        return;
+    } else if (type == L"BUSY") notice_ = L"被控端正在处理另一项请求。";
+    else if (type == L"DENIED") notice_ = L"被控端未批准请求。";
+    else if (type == L"TIMEOUT") notice_ = L"被控端等待批准或执行批处理超时。";
+    else if (type == L"STALE" || type == L"INVALID") notice_ = L"被控端拒绝了失效或未知的请求。";
+    else return;
+    replyDeadline_ = 0;
 }
 
-HRESULT Diagnostics::answer(bool approved) {
-    long attendee = pending();
-    if (attendee < 0) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-    requester_ = -1;
-    if (!approved) return send(deniedMessage, attendee);
-    auto body = std::wstring(reportPrefix) + snapshot();
-    return send(body.c_str(), attendee);
+Diagnostics::Pending Diagnostics::pendingRequest() const {
+    return !batch_.running() && GetTickCount64() < requestDeadline_ ? incoming_ : Pending{};
+}
+
+HRESULT Diagnostics::complete(const wchar_t* type, const std::wstring& payload) {
+    Pending finished = std::exchange(incoming_, {});
+    requestDeadline_ = 0;
+    batch_.close();
+    return send(message(type, finished.id, payload), finished.attendee);
+}
+
+HRESULT Diagnostics::answer(Pending expected, bool approved) {
+    auto current = pendingRequest();
+    if (current.attendee < 0 || current.attendee != expected.attendee || current.id != expected.id) {
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    if (!approved) return complete(L"DENIED");
+    if (current.task == Task::report) return complete(L"REPORT", snapshot());
+    HRESULT result = batch_.start();
+    if (FAILED(result)) {
+        logFailure(L"白名单批处理启动失败", result);
+        complete(L"FAILED", std::to_wstring(static_cast<DWORD>(result)));
+    }
+    return result;
+}
+
+void Diagnostics::tick() {
+    const auto now = GetTickCount64();
+    if (replyDeadline_ && now >= replyDeadline_) {
+        replyDeadline_ = 0;
+        notice_ = L"等待被控端响应超时。";
+    }
+    if (incoming_.attendee < 0) return;
+    if (batch_.running()) {
+        DWORD code = 0;
+        if (auto* result = batch_.poll(code)) {
+            complete(result, std::wstring_view(result) == L"TIMEOUT" ? std::wstring() : std::to_wstring(code));
+        }
+    } else if (now >= requestDeadline_) complete(L"TIMEOUT");
 }
 
 void Diagnostics::close() {
+    batch_.close();
     channel_.reset();
     attendees_.clear();
-    requester_ = -1;
+    incoming_ = {};
     requestDeadline_ = replyDeadline_ = 0;
+    requestId_ = 0;
     report_.clear();
+    notice_.clear();
     controlNotice_.clear();
     error_.clear();
 }
