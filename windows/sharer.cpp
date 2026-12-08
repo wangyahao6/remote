@@ -26,7 +26,8 @@ HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string&
         FAILED(result = events_.open(session_.get(), [this](DISPID id, const DISPPARAMS& values) {
             onEvent(id, values);
         }))) return result;
-    diagnostics_.open(session_.get());
+    const HRESULT channelResult = diagnostics_.open(session_.get());
+    if (FAILED(channelResult)) OutputDebugStringW(L"Share continues with the diagnostic channel disabled.\n");
     if (FAILED(result = session_->Open())) return result;
     open_ = true;
 
@@ -47,6 +48,50 @@ HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string&
     return S_OK;
 }
 
+void Sharer::controlFeedback(IRDPSRAPIAttendee* attendee, long id, const wchar_t* state, HRESULT reason) {
+    if (SUCCEEDED(diagnostics_.control(id, state)) || SUCCEEDED(reason)) return;
+    Com<IRDPSRAPISharingSession2> newer;
+    if (SUCCEEDED(newer.query(session_.get())) &&
+        SUCCEEDED(newer->SendControlLevelChangeResponse(attendee, CTRL_LEVEL_INTERACTIVE, reason))) return;
+    controlError_ = errorText(L"控制申请已拒绝，无法向主控返回状态", reason);
+    OutputDebugStringW((controlError_ + L"\n").c_str());
+}
+
+bool Sharer::restrictToView(IRDPSRAPIAttendee* attendee) {
+    HRESULT result = attendee->put_ControlLevel(CTRL_LEVEL_VIEW);
+    if (SUCCEEDED(result)) return true;
+    controlError_ = errorText(L"无法限制主控为仅观看", result);
+    if (FAILED(attendee->TerminateConnection())) {
+        controlError_ += L"，无法断开该主控。";
+        // Let the UI stop sharing outside the COM callback.
+        unsafe_ = true;
+    }
+    OutputDebugStringW((controlError_ + L"\n").c_str());
+    return false;
+}
+
+void Sharer::disconnectAttendee(IDispatch* dispatch) {
+    Com<IRDPSRAPIAttendeeDisconnectInfo> info;
+    Com<IRDPSRAPIAttendee> attendee;
+    if (SUCCEEDED(info.query(dispatch))) {
+        if (FAILED(info->get_Attendee(attendee.out()))) return;
+    } else if (FAILED(attendee.query(dispatch))) {
+        return;
+    }
+    long id = -1;
+    if (!attendee || FAILED(attendee->get_Id(&id))) return;
+    diagnostics_.remove(id);
+    if (viewers_ > 0) --viewers_;
+    if (id == controlId_) {
+        controlId_ = -1;
+        granted_.reset();
+    }
+    if (id == requestId_) {
+        requestId_ = -1;
+        requested_.reset();
+    }
+}
+
 void Sharer::onEvent(DISPID event, const DISPPARAMS& parameters) {
     if (event == DISPID_RDPSRAPI_EVENT_ON_VIRTUAL_CHANNEL_DATARECEIVED) {
         diagnostics_.receive(parameters, true);
@@ -54,52 +99,98 @@ void Sharer::onEvent(DISPID event, const DISPPARAMS& parameters) {
     }
     if (event != DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_CONNECTED &&
         event != DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_DISCONNECTED &&
+        event != DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_UPDATE &&
         event != DISPID_RDPSRAPI_EVENT_ON_CTRLLEVEL_CHANGE_REQUEST) return;
-    if (!parameters.cArgs || parameters.rgvarg[parameters.cArgs - 1].vt != VT_DISPATCH) return;
-    auto* dispatch = parameters.rgvarg[parameters.cArgs - 1].pdispVal;
+    const UINT expected = event == DISPID_RDPSRAPI_EVENT_ON_CTRLLEVEL_CHANGE_REQUEST ? 2 : 1;
+    if (parameters.cArgs != expected || !parameters.rgvarg ||
+        parameters.rgvarg[expected - 1].vt != VT_DISPATCH) return;
+    auto* dispatch = parameters.rgvarg[expected - 1].pdispVal;
+    if (!dispatch) return;
+    if (event == DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_DISCONNECTED) {
+        disconnectAttendee(dispatch);
+        return;
+    }
+
     Com<IRDPSRAPIAttendee> attendee;
     long id = -1;
-    if (!dispatch || FAILED(attendee.query(dispatch)) || FAILED(attendee->get_Id(&id))) return;
+    if (FAILED(attendee.query(dispatch)) || FAILED(attendee->get_Id(&id)) || id <= 0) return;
     if (event == DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_CONNECTED) {
         ++viewers_;
-        diagnostics_.allow(id);
-        attendee->put_ControlLevel(CTRL_LEVEL_VIEW);
-    } else if (event == DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_DISCONNECTED) {
-        diagnostics_.remove(id);
-        if (viewers_ > 0) --viewers_;
-        if (id == controlId_) {
-            granted_.reset();
+        if (!restrictToView(attendee.get())) return;
+        if (diagnostics_.available() && FAILED(diagnostics_.allow(id))) return;
+    } else if (event == DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_UPDATE) {
+        CTRL_LEVEL actual = CTRL_LEVEL_NONE;
+        if (changingControl_ || FAILED(attendee->get_ControlLevel(&actual))) return;
+        if (id != controlId_ && actual == CTRL_LEVEL_INTERACTIVE) {
+            restrictToView(attendee.get());
+        } else if (id == controlId_ && actual != CTRL_LEVEL_INTERACTIVE) {
             controlId_ = -1;
+            granted_.reset();
+            controlFeedback(attendee.get(), id, L"VIEW", S_OK);
         }
-        if (id == requestId_) {
-            requested_.reset();
-            requestId_ = -1;
+    } else if (parameters.rgvarg[0].vt == VT_I4) {
+        const auto level = parameters.rgvarg[0].lVal;
+        if ((level == CTRL_LEVEL_VIEW || level == CTRL_LEVEL_NONE) && !changingControl_) {
+            if (id == controlId_) toggleControl();
+            if (id == requestId_) {
+                requestId_ = -1;
+                requested_.reset();
+            }
+        } else if (level == CTRL_LEVEL_INTERACTIVE) {
+            if (id == controlId_ && !changingControl_) {
+                controlFeedback(attendee.get(), id, L"GRANTED", S_OK);
+            } else if (changingControl_ || granted_ || (requested_ && id != requestId_)) {
+                controlFeedback(attendee.get(), id, L"BUSY", HRESULT_FROM_WIN32(ERROR_BUSY));
+            } else {
+                if (!requested_) {
+                    requestId_ = id;
+                    requested_ = std::move(attendee);
+                }
+                controlFeedback(requested_.get(), id, L"PENDING", S_OK);
+            }
         }
-    } else if (parameters.cArgs == 2 && parameters.rgvarg[0].vt == VT_I4 &&
-               parameters.rgvarg[0].lVal == CTRL_LEVEL_INTERACTIVE && id != controlId_ &&
-               !requested_) {
-        requestId_ = id;
-        requested_ = std::move(attendee);
     }
 }
 
 HRESULT Sharer::toggleControl() {
-    if (granted_) {
-        HRESULT result = granted_->put_ControlLevel(CTRL_LEVEL_VIEW);
-        if (SUCCEEDED(result)) {
-            granted_.reset();
-            controlId_ = -1;
-        }
-        return result;
-    }
-    if (!requested_) return E_UNEXPECTED;
-    HRESULT result = requested_->put_ControlLevel(CTRL_LEVEL_INTERACTIVE);
+    if (changingControl_) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    auto* current = granted_ ? granted_.get() : requested_.get();
+    if (!current) return E_UNEXPECTED;
+    Com<IRDPSRAPIAttendee> attendee;
+    HRESULT result = attendee.query(current);
+    if (FAILED(result)) return result;
+
+    const bool revoke = static_cast<bool>(granted_);
+    const long id = revoke ? controlId_ : requestId_;
+    changingControl_ = true;
+    const auto target = revoke ? CTRL_LEVEL_VIEW : CTRL_LEVEL_INTERACTIVE;
+    result = attendee->put_ControlLevel(target);
     if (SUCCEEDED(result)) {
-        granted_ = std::move(requested_);
-        controlId_ = std::exchange(requestId_, -1);
-    } else {
-        requested_.reset();
+        CTRL_LEVEL actual = CTRL_LEVEL_NONE;
+        result = attendee->get_ControlLevel(&actual);
+        if (SUCCEEDED(result) && actual != target) result = E_FAIL;
+    }
+    if (!revoke && FAILED(result) && id == requestId_) restrictToView(attendee.get());
+    changingControl_ = false;
+
+    if (revoke && id == controlId_ && SUCCEEDED(result)) {
+        controlId_ = -1;
+        granted_.reset();
+        controlFeedback(attendee.get(), id, L"VIEW", S_OK);
+    } else if (!revoke && id == requestId_) {
         requestId_ = -1;
+        requested_.reset();
+        if (SUCCEEDED(result)) {
+            controlId_ = id;
+            granted_ = std::move(attendee);
+            controlFeedback(granted_.get(), id, L"GRANTED", S_OK);
+        } else {
+            controlFeedback(attendee.get(), id, L"ERROR", result);
+        }
+    }
+    if (FAILED(result)) {
+        controlError_ = errorText(L"无法更改控制权", result);
+        OutputDebugStringW((controlError_ + L"\n").c_str());
     }
     return result;
 }
@@ -118,6 +209,8 @@ std::wstring Sharer::status() const {
     auto text = L"观看人数 " + std::to_wstring(viewers_);
     if (granted_) text += L"，控制者 #" + std::to_wstring(controlId_);
     if (requested_) text += L"，#" + std::to_wstring(requestId_) + L" 申请控制";
+    if (!controlError_.empty()) text += L"  " + controlError_;
+    if (!diagnostics_.error().empty()) text += L"  " + diagnostics_.error();
     return text;
 }
 
@@ -130,6 +223,8 @@ void Sharer::close() {
     session_.reset();
     open_ = false;
     viewers_ = 0;
+    unsafe_ = changingControl_ = false;
+    controlError_.clear();
     controlId_ = requestId_ = -1;
     monitors_.clear();
 }
