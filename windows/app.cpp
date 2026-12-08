@@ -1,4 +1,5 @@
 #include "sharer.h"
+#include "profile.h"
 #include "tunnel.h"
 #include "viewer.h"
 
@@ -13,7 +14,7 @@ constexpr bool sharing = true;
 constexpr bool sharing = false;
 #endif
 
-enum { startId = 100, controlId, newKeyId, monitorId };
+enum { startId = 100, controlId, newKeyId, monitorId, rememberId };
 constexpr auto windowClass = L"CourseRemoteDesktop";
 constexpr auto title = sharing ? L"远程桌面 · 被控端" : L"远程桌面 · 主控端";
 
@@ -24,6 +25,7 @@ std::wstring text(HWND field) {
 }
 
 struct App {
+    HWND remember{};
     HWND window{}, address{}, port{}, key{}, start{}, control{}, newKey{}, monitor{}, status{}, panel{};
     Tunnel tunnel;
     Sharer sharer;
@@ -52,6 +54,15 @@ struct App {
         SendMessageW(address, EM_SETLIMITTEXT, 15, 0);
         SendMessageW(port, EM_SETLIMITTEXT, 5, 0);
         SendMessageW(key, EM_SETLIMITTEXT, 32, 0);
+        remember = child(L"BUTTON", L"记住连接", WS_TABSTOP | BS_AUTOCHECKBOX,
+                         370, 12, 125, 25, rememberId);
+        RelayConfig saved{};
+        if (loadProfile(sharing, saved)) {
+            SetWindowTextW(address, saved.address.c_str());
+            SetWindowTextW(port, std::to_wstring(saved.port).c_str());
+            SetWindowTextW(key, saved.key.c_str());
+            SendMessageW(remember, BM_SETCHECK, BST_CHECKED, 0);
+        }
         if (sharing) {
             newKey = child(L"BUTTON", L"生成并复制密钥", WS_TABSTOP, 368, 44, 134, 27, newKeyId);
             monitor = child(L"BUTTON", L"切换显示器", WS_TABSTOP, 290, 79, 112, 27, monitorId);
@@ -107,6 +118,10 @@ struct App {
             show(L"请检查 IPv4、端口和密钥。密钥须为 32 位小写十六进制字符。");
             return;
         }
+        if (SendMessageW(remember, BM_GETCHECK, 0, 0) == BST_CHECKED &&
+            !saveProfile(sharing, config)) {
+            MessageBoxW(window, L"无法保存连接，本次仍可使用。", title, MB_ICONWARNING);
+        }
         if (sharing) {
             unsigned short localPort = 0;
             std::string invitation;
@@ -151,6 +166,13 @@ struct App {
             break;
         }
         case newKeyId: makeKey(); break;
+        case rememberId:
+            if (SendMessageW(remember, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
+                !forgetProfile(sharing)) {
+                SendMessageW(remember, BM_SETCHECK, BST_CHECKED, 0);
+                MessageBoxW(window, L"无法删除已保存的连接。", title, MB_ICONWARNING);
+            }
+            break;
         case monitorId:
             if (FAILED(sharer.nextMonitor())) {
                 MessageBoxW(window, L"当前会话没有可切换的第二块显示器。", title, MB_ICONINFORMATION);
