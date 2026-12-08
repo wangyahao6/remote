@@ -25,8 +25,9 @@ HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string&
         FAILED(result = setNumber(properties.get(), L"PortProtocol", AF_INET)) ||
         FAILED(result = events_.open(session_.get(), [this](DISPID id, const DISPPARAMS& values) {
             onEvent(id, values);
-        })) ||
-        FAILED(result = session_->Open())) return result;
+        }))) return result;
+    diagnostics_.open(session_.get());
+    if (FAILED(result = session_->Open())) return result;
     open_ = true;
 
     Com<IRDPSRAPIInvitationManager> invitations;
@@ -47,6 +48,10 @@ HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string&
 }
 
 void Sharer::onEvent(DISPID event, const DISPPARAMS& parameters) {
+    if (event == DISPID_RDPSRAPI_EVENT_ON_VIRTUAL_CHANNEL_DATARECEIVED) {
+        diagnostics_.receive(parameters, true);
+        return;
+    }
     if (event != DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_CONNECTED &&
         event != DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_DISCONNECTED &&
         event != DISPID_RDPSRAPI_EVENT_ON_CTRLLEVEL_CHANGE_REQUEST) return;
@@ -57,8 +62,10 @@ void Sharer::onEvent(DISPID event, const DISPPARAMS& parameters) {
     if (!dispatch || FAILED(attendee.query(dispatch)) || FAILED(attendee->get_Id(&id))) return;
     if (event == DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_CONNECTED) {
         ++viewers_;
+        diagnostics_.allow(id);
         attendee->put_ControlLevel(CTRL_LEVEL_VIEW);
     } else if (event == DISPID_RDPSRAPI_EVENT_ON_ATTENDEE_DISCONNECTED) {
+        diagnostics_.remove(id);
         if (viewers_ > 0) --viewers_;
         if (id == controlId_) {
             granted_.reset();
@@ -116,6 +123,7 @@ std::wstring Sharer::status() const {
 
 void Sharer::close() {
     events_.close();
+    diagnostics_.close();
     requested_.reset();
     granted_.reset();
     if (open_) session_->Close();

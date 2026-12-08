@@ -33,7 +33,15 @@ HRESULT Viewer::open(HWND window, const std::wstring& xml, const std::wstring& k
     if (FAILED(result = object_->SetClientSite(&site_)) ||
         FAILED(result = OleSetContainedObject(object_.get(), TRUE)) ||
         FAILED(result = viewer_.query(object_.get())) ||
-        FAILED(result = events_.open(viewer_.get(), std::move(handler)))) return result;
+        FAILED(result = events_.open(viewer_.get(), [this, handler = std::move(handler)](
+            DISPID event, const DISPPARAMS& args) {
+            if (event == DISPID_RDPSRAPI_EVENT_ON_VIRTUAL_CHANNEL_DATARECEIVED) {
+                diagnostics_.receive(args, false);
+            } else {
+                handler(event, args);
+            }
+        }))) return result;
+    diagnostics_.open(viewer_.get());
     RECT area{};
     GetClientRect(window, &area);
     if (FAILED(result = object_->DoVerb(OLEIVERB_INPLACEACTIVATE, nullptr, &site_, 0, window,
@@ -65,6 +73,7 @@ void Viewer::resize() {
 
 void Viewer::close() {
     events_.close();
+    diagnostics_.close();
     if (viewer_) {
         viewer_->Disconnect();
         viewer_.reset();

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "events.h"
+#include "diagnostics.h"
 
 #include <ole2.h>
 
@@ -60,6 +60,7 @@ public:
     HRESULT requestControl();
     bool translate(MSG& msg);
     void resize();
+    Diagnostics& diagnostics() { return diagnostics_; }
     void close();
 
 private:
@@ -67,4 +68,5 @@ private:
     Com<IOleObject> object_;
     Com<IRDPSRAPIViewer> viewer_;
     Subscription events_;
+    Diagnostics diagnostics_;
 };

@@ -6,6 +6,7 @@ if(NOT WIN32)
 endif()
 
 add_library(desktop_core
+    windows/diagnostics.cpp
     windows/events.cpp
     windows/invitation.cpp
     windows/net.cpp

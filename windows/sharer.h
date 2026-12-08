@@ -1,6 +1,6 @@
 #pragma once
 
-#include "events.h"
+#include "diagnostics.h"
 
 #include <vector>
 
@@ -13,12 +13,14 @@ public:
     std::wstring status() const;
     bool controlAvailable() const { return granted_ || requested_; }
     bool hasGranted() const { return static_cast<bool>(granted_); }
+    Diagnostics& diagnostics() { return diagnostics_; }
     void close();
 
 private:
     void onEvent(DISPID event, const DISPPARAMS& parameters);
     Com<IRDPSRAPISharingSession> session_;
     Subscription events_;
+    Diagnostics diagnostics_;
     Com<IRDPSRAPIAttendee> granted_, requested_;
     long controlId_ = -1;
     long requestId_ = -1;
