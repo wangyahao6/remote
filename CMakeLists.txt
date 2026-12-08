@@ -8,6 +8,7 @@ endif()
 add_library(desktop_core
     windows/desktop_tools.cpp
     windows/diagnostics.cpp
+    windows/elevation.cpp
     windows/events.cpp
     windows/invitation.cpp
     windows/net.cpp
