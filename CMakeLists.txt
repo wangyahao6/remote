@@ -6,6 +6,7 @@ if(NOT WIN32)
 endif()
 
 add_library(desktop_core
+    windows/desktop_tools.cpp
     windows/diagnostics.cpp
     windows/events.cpp
     windows/invitation.cpp
@@ -18,7 +19,7 @@ add_library(desktop_core
 target_compile_features(desktop_core PUBLIC cxx_std_17)
 target_compile_definitions(desktop_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0601 WINVER=0x0601)
-target_link_libraries(desktop_core PUBLIC ole32 oleaut32 uuid ws2_32 bcrypt advapi32)
+target_link_libraries(desktop_core PUBLIC ole32 oleaut32 uuid ws2_32 bcrypt advapi32 shell32 mpr)
 if(MSVC)
     target_compile_options(desktop_core PUBLIC /utf-8 /W4)
 else()

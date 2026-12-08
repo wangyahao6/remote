@@ -13,6 +13,31 @@ void App::onViewer(DISPID id) {
     }
 }
 
+void App::diagnose() {
+    if (sharing) {
+        auto attendee = sharer.diagnostics().pending();
+        if (sharer.hasGranted() || attendee < 0) return;
+        auto message = L"主控 #" + std::to_wstring(attendee) +
+                       L" 请求诊断报告。将回传运行时长、内存负载、进程位数和显示器数量。继续？";
+        bool approved = MessageBoxW(window, message.c_str(), title,
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES;
+        if (sharer.diagnostics().pending() != attendee || sharer.hasGranted()) return;
+        auto result = sharer.diagnostics().answer(approved);
+        if (FAILED(result)) MessageBoxW(window, errorText(L"诊断回传失败", result).c_str(),
+                                        title, MB_ICONWARNING);
+    } else if (!diagnosticReport.empty()) {
+        if (copyText(diagnosticReport)) {
+            diagnosticReport.clear();
+            viewerStatus = L"诊断报告已复制，可粘贴到主控端使用的 AI 工具。";
+        }
+    } else {
+        auto result = viewer.diagnostics().request();
+        viewerStatus = SUCCEEDED(result) ? L"已请求诊断，请等待被控端确认。"
+                                        : errorText(L"无法请求诊断", result);
+    }
+    refreshButtons();
+}
+
 void App::update() {
     if (!active || opening) return;
     if (!sharing) {
@@ -30,6 +55,13 @@ void App::update() {
                 viewerStatus = errorText(L"无法连接 Windows Viewer", result);
                 viewerEnded = true;
             }
+        }
+    }
+    if (!sharing) {
+        auto report = viewer.diagnostics().takeReport();
+        if (!report.empty()) {
+            diagnosticReport = std::move(report);
+            viewerStatus = L"已收到诊断回复。";
         }
     }
     auto message = viewerStatus.empty() ? tunnel.status() : viewerStatus;

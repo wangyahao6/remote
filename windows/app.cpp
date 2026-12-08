@@ -1,5 +1,6 @@
 #include "sharer.h"
 #include "profile.h"
+#include "desktop_tools.h"
 #include "tunnel.h"
 #include "viewer.h"
 
@@ -14,7 +15,7 @@ constexpr bool sharing = true;
 constexpr bool sharing = false;
 #endif
 
-enum { startId = 100, controlId, newKeyId, monitorId, rememberId };
+enum { startId = 100, controlId, newKeyId, monitorId, rememberId, diagnosticId, mapId, elevateId };
 constexpr auto windowClass = L"CourseRemoteDesktop";
 constexpr auto title = sharing ? L"远程桌面 · 被控端" : L"远程桌面 · 主控端";
 
@@ -25,12 +26,13 @@ std::wstring text(HWND field) {
 }
 
 struct App {
-    HWND remember{};
+    HWND remember{}, diagnostic{};
+    HMENU tools{};
     HWND window{}, address{}, port{}, key{}, start{}, control{}, newKey{}, monitor{}, status{}, panel{};
     Tunnel tunnel;
     Sharer sharer;
     Viewer viewer;
-    std::wstring viewKey, viewerStatus;
+    std::wstring viewKey, viewerStatus, diagnosticReport;
     bool active = false, connected = false, viewerEnded = false, opening = false;
 
     HWND child(const wchar_t* type, const wchar_t* label, DWORD style, int x, int y,
@@ -44,6 +46,12 @@ struct App {
     }
 
     void create() {
+        HMENU menu = CreateMenu();
+        tools = CreatePopupMenu();
+        AppendMenuW(tools, MF_STRING, mapId, L"映射网络驱动器");
+        if (sharing) AppendMenuW(tools, MF_STRING, elevateId, L"以管理员身份重新打开");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(tools), L"工具");
+        SetMenu(window, menu);
         child(L"STATIC", L"中转 IPv4", 0, 12, 16, 75, 22);
         address = child(L"EDIT", L"127.0.0.1", WS_BORDER | WS_TABSTOP, 88, 12, 140, 25);
         child(L"STATIC", L"端口", 0, 242, 16, 45, 22);
@@ -71,6 +79,8 @@ struct App {
                       12, 79, 148, 27, startId);
         control = child(L"BUTTON", sharing ? L"批准控制" : L"申请键鼠控制", WS_TABSTOP,
                         169, 79, 112, 27, controlId);
+        diagnostic = child(L"BUTTON", sharing ? L"处理诊断" : L"请求诊断", WS_TABSTOP,
+                           sharing ? 412 : 290, 79, 100, 27, diagnosticId);
         status = child(L"STATIC", sharing ? L"已停止分享。" : L"尚未连接。", 0, 12, 116, 600, 37);
         if (!sharing) panel = child(L"STATIC", L"", SS_BLACKRECT | WS_CLIPCHILDREN, 12, 155, 1, 1);
         refreshButtons();
@@ -84,19 +94,20 @@ struct App {
         EnableWindow(key, !active);
         if (newKey) EnableWindow(newKey, !active);
         if (monitor) EnableWindow(monitor, active);
+        EnableWindow(diagnostic, active && (sharing
+            ? sharer.diagnostics().pending() >= 0 && !sharer.hasGranted() : connected));
+        if (!sharing) SetWindowTextW(diagnostic, diagnosticReport.empty() ? L"请求诊断" : L"复制诊断报告");
         EnableWindow(control, active && (sharing ? sharer.controlAvailable() : connected));
         if (sharing) {
+            EnableMenuItem(tools, elevateId, MF_BYCOMMAND | (active ? MF_GRAYED : MF_ENABLED));
             SetWindowTextW(control, sharer.hasGranted() ? L"收回控制" : L"批准控制");
         }
         SetWindowTextW(start, active ? (sharing ? L"停止分享" : L"断开连接") :
                                       (sharing ? L"开始分享当前桌面" : L"连接"));
     }
 
-    void makeKey() {
-        auto value = net::makeKey();
-        if (value.empty()) { show(L"无法生成随机密钥。"); return; }
-        SetWindowTextW(key, value.c_str());
-        if (!OpenClipboard(window)) { show(L"已生成密钥，无法打开剪贴板。"); return; }
+    bool copyText(const std::wstring& value) {
+        if (!OpenClipboard(window)) return false;
         auto size = (value.size() + 1) * sizeof(wchar_t);
         HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
         bool copied = false;
@@ -109,8 +120,17 @@ struct App {
             if (!copied) GlobalFree(memory);
         }
         CloseClipboard();
-        show(copied ? L"已生成并复制密钥。请只发给本次获邀的主控。" : L"已生成密钥，复制失败。");
+        return copied;
     }
+
+    void makeKey() {
+        auto value = net::makeKey();
+        if (value.empty()) { show(L"无法生成随机密钥。"); return; }
+        SetWindowTextW(key, value.c_str());
+        show(copyText(value) ? L"已生成并复制密钥。请只发给本次获邀的主控。" : L"已生成密钥，复制失败。");
+    }
+
+    void diagnose();
 
     void begin() {
         RelayConfig config{text(address), net::port(text(port)), text(key)};
@@ -147,6 +167,7 @@ struct App {
         active = connected = viewerEnded = false;
         viewerStatus.clear();
         viewKey.clear();
+        diagnosticReport.clear();
     }
 
     void command(int id) {
@@ -165,6 +186,11 @@ struct App {
             refreshButtons();
             break;
         }
+        case mapId: mapSharedFolder(window); break;
+        case elevateId:
+            if (sharing && !active && relaunchElevated(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+            break;
+        case diagnosticId: diagnose(); break;
         case newKeyId: makeKey(); break;
         case rememberId:
             if (SendMessageW(remember, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
