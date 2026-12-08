@@ -1,0 +1,169 @@
+#include "sharer.h"
+#include "tunnel.h"
+#include "viewer.h"
+
+#include <algorithm>
+#include <array>
+
+namespace {
+
+#ifdef APP_SHARER
+constexpr bool sharing = true;
+#else
+constexpr bool sharing = false;
+#endif
+
+enum { startId = 100, controlId, newKeyId, monitorId };
+constexpr auto windowClass = L"CourseRemoteDesktop";
+constexpr auto title = sharing ? L"远程桌面 · 被控端" : L"远程桌面 · 主控端";
+
+std::wstring text(HWND field) {
+    std::array<wchar_t, 256> content{};
+    GetWindowTextW(field, content.data(), static_cast<int>(content.size()));
+    return content.data();
+}
+
+struct App {
+    HWND window{}, address{}, port{}, key{}, start{}, control{}, newKey{}, monitor{}, status{}, panel{};
+    Tunnel tunnel;
+    Sharer sharer;
+    Viewer viewer;
+    std::wstring viewKey, viewerStatus;
+    bool active = false, connected = false, viewerEnded = false, opening = false;
+
+    HWND child(const wchar_t* type, const wchar_t* label, DWORD style, int x, int y,
+               int width, int height, int id = 0) {
+        HWND result = CreateWindowExW(0, type, label, WS_VISIBLE | WS_CHILD | style, x, y,
+            width, height, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+            GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(result, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),
+                     TRUE);
+        return result;
+    }
+
+    void create() {
+        child(L"STATIC", L"中转 IPv4", 0, 12, 16, 75, 22);
+        address = child(L"EDIT", L"127.0.0.1", WS_BORDER | WS_TABSTOP, 88, 12, 140, 25);
+        child(L"STATIC", L"端口", 0, 242, 16, 45, 22);
+        port = child(L"EDIT", L"47470", WS_BORDER | WS_TABSTOP | ES_NUMBER, 289, 12, 68, 25);
+        child(L"STATIC", L"会话密钥", 0, 12, 49, 75, 22);
+        key = child(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                    88, 45, 270, 25);
+        SendMessageW(address, EM_SETLIMITTEXT, 15, 0);
+        SendMessageW(port, EM_SETLIMITTEXT, 5, 0);
+        SendMessageW(key, EM_SETLIMITTEXT, 32, 0);
+        if (sharing) {
+            newKey = child(L"BUTTON", L"生成并复制密钥", WS_TABSTOP, 368, 44, 134, 27, newKeyId);
+            monitor = child(L"BUTTON", L"切换显示器", WS_TABSTOP, 290, 79, 112, 27, monitorId);
+        }
+        start = child(L"BUTTON", sharing ? L"开始分享当前桌面" : L"连接", WS_TABSTOP,
+                      12, 79, 148, 27, startId);
+        control = child(L"BUTTON", sharing ? L"批准控制" : L"申请键鼠控制", WS_TABSTOP,
+                        169, 79, 112, 27, controlId);
+        status = child(L"STATIC", sharing ? L"已停止分享。" : L"尚未连接。", 0, 12, 116, 600, 37);
+        if (!sharing) panel = child(L"STATIC", L"", SS_BLACKRECT | WS_CLIPCHILDREN, 12, 155, 1, 1);
+        refreshButtons();
+        SetTimer(window, 1, 150, nullptr);
+    }
+
+    void show(const std::wstring& message) { SetWindowTextW(status, message.c_str()); }
+    void refreshButtons() {
+        EnableWindow(address, !active);
+        EnableWindow(port, !active);
+        EnableWindow(key, !active);
+        if (newKey) EnableWindow(newKey, !active);
+        if (monitor) EnableWindow(monitor, active);
+        EnableWindow(control, active && (sharing ? sharer.controlAvailable() : connected));
+        if (sharing) {
+            SetWindowTextW(control, sharer.hasGranted() ? L"收回控制" : L"批准控制");
+        }
+        SetWindowTextW(start, active ? (sharing ? L"停止分享" : L"断开连接") :
+                                      (sharing ? L"开始分享当前桌面" : L"连接"));
+    }
+
+    void makeKey() {
+        auto value = net::makeKey();
+        if (value.empty()) { show(L"无法生成随机密钥。"); return; }
+        SetWindowTextW(key, value.c_str());
+        if (!OpenClipboard(window)) { show(L"已生成密钥，无法打开剪贴板。"); return; }
+        auto size = (value.size() + 1) * sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
+        bool copied = false;
+        if (memory) {
+            if (auto* data = GlobalLock(memory)) {
+                CopyMemory(data, value.c_str(), size);
+                GlobalUnlock(memory);
+                copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+            }
+            if (!copied) GlobalFree(memory);
+        }
+        CloseClipboard();
+        show(copied ? L"已生成并复制密钥。请只发给本次获邀的主控。" : L"已生成密钥，复制失败。");
+    }
+
+    void begin() {
+        RelayConfig config{text(address), net::port(text(port)), text(key)};
+        if (!net::validAddress(config.address) || !config.port || !net::validKey(config.key)) {
+            show(L"请检查 IPv4、端口和密钥。密钥须为 32 位小写十六进制字符。");
+            return;
+        }
+        if (sharing) {
+            unsigned short localPort = 0;
+            std::string invitation;
+            HRESULT result = sharer.open(config.key, localPort, invitation);
+            if (FAILED(result)) {
+                sharer.close();
+                show(errorText(L"无法启动 Windows 桌面分享，请在已登录的 Windows 桌面重试", result));
+                return;
+            }
+            tunnel.share(std::move(config), localPort, std::move(invitation));
+        } else {
+            viewKey = config.key;
+            tunnel.view(std::move(config));
+        }
+        active = true;
+        refreshButtons();
+    }
+
+    void close() {
+        viewer.close();
+        tunnel.close();
+        sharer.close();
+        active = connected = viewerEnded = false;
+        viewerStatus.clear();
+        viewKey.clear();
+    }
+
+    void command(int id) {
+        if (opening) return;
+        switch (id) {
+        case startId:
+            if (!active) { begin(); break; }
+            close();
+            show(sharing ? L"已停止分享。" : L"已断开连接。");
+            refreshButtons();
+            break;
+        case controlId: {
+            HRESULT result = sharing ? sharer.toggleControl() : viewer.requestControl();
+            if (FAILED(result)) show(errorText(L"控制操作失败", result));
+            else if (!sharing) viewerStatus = L"已提交控制申请，请等待被控端批准。";
+            refreshButtons();
+            break;
+        }
+        case newKeyId: makeKey(); break;
+        case monitorId:
+            if (FAILED(sharer.nextMonitor())) {
+                MessageBoxW(window, L"当前会话没有可切换的第二块显示器。", title, MB_ICONINFORMATION);
+            }
+            break;
+        }
+    }
+
+    void onViewer(DISPID id);
+    void update();
+    void resize();
+};
+
+}
+
+#include "app_window.inl"
