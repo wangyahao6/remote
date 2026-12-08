@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.16)
+project(CourseRemoteDesktop LANGUAGES CXX RC)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "Configure this directory with a Windows toolchain. Build the Go relay separately.")
+endif()
+
+add_library(desktop_core
+    windows/events.cpp
+    windows/invitation.cpp
+    windows/net.cpp
+    windows/sharer.cpp
+    windows/tunnel.cpp
+    windows/viewer.cpp
+)
+target_compile_features(desktop_core PUBLIC cxx_std_17)
+target_compile_definitions(desktop_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_link_libraries(desktop_core PUBLIC ole32 oleaut32 uuid ws2_32 bcrypt)
+if(MSVC)
+    target_compile_options(desktop_core PUBLIC /utf-8 /W4)
+else()
+    target_compile_options(desktop_core PUBLIC -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(RemoteViewer WIN32 windows/app.cpp windows/app.rc)
+add_executable(RemoteSharer WIN32 windows/app.cpp windows/app.rc)
+target_compile_definitions(RemoteSharer PRIVATE APP_SHARER)
+foreach(app RemoteViewer RemoteSharer)
+    target_link_libraries(${app} PRIVATE desktop_core)
+    target_include_directories(${app} PRIVATE windows)
+    if(MSVC)
+        target_link_options(${app} PRIVATE /MANIFEST:NO)
+    elseif(MINGW)
+        target_link_options(${app} PRIVATE -municode -static)
+    endif()
+endforeach()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(DesktopSmoke tests/desktop_smoke.cpp)
+    target_include_directories(DesktopSmoke PRIVATE windows)
+    target_link_libraries(DesktopSmoke PRIVATE desktop_core)
+    if(MINGW)
+        target_link_options(DesktopSmoke PRIVATE -municode -static)
+    endif()
+    add_test(NAME DesktopPrimitives COMMAND DesktopSmoke)
+endif()
