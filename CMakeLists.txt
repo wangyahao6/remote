@@ -6,6 +6,7 @@ if(NOT WIN32)
 endif()
 
 add_library(desktop_core
+    windows/batch_task.cpp
     windows/desktop_tools.cpp
     windows/diagnostics.cpp
     windows/elevation.cpp
@@ -39,6 +40,14 @@ foreach(app RemoteViewer RemoteSharer)
         target_link_options(${app} PRIVATE -municode -static)
     endif()
 endforeach()
+
+add_custom_command(TARGET RemoteSharer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:RemoteSharer>/Scripts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/course-status.bat"
+        "$<TARGET_FILE_DIR:RemoteSharer>/Scripts/course-status.bat")
+set_property(TARGET RemoteSharer APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/course-status.bat")
 
 include(CTest)
 if(BUILD_TESTING)
