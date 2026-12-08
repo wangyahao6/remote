@@ -49,12 +49,19 @@ HRESULT Sharer::open(const std::wstring& key, unsigned short& port, std::string&
 }
 
 void Sharer::controlFeedback(IRDPSRAPIAttendee* attendee, long id, const wchar_t* state, HRESULT reason) {
-    if (SUCCEEDED(diagnostics_.control(id, state)) || SUCCEEDED(reason)) return;
+    if (SUCCEEDED(diagnostics_.control(id, state))) return;
     Com<IRDPSRAPISharingSession2> newer;
-    if (SUCCEEDED(newer.query(session_.get())) &&
-        SUCCEEDED(newer->SendControlLevelChangeResponse(attendee, CTRL_LEVEL_INTERACTIVE, reason))) return;
-    controlError_ = errorText(L"控制申请已拒绝，无法向主控返回状态", reason);
-    OutputDebugStringW((controlError_ + L"\n").c_str());
+    HRESULT result = newer.query(session_.get());
+    if (SUCCEEDED(result)) {
+        const std::wstring_view feedback(state);
+        const auto level = feedback == L"VIEW" ? CTRL_LEVEL_VIEW : CTRL_LEVEL_INTERACTIVE;
+        result = newer->SendControlLevelChangeResponse(attendee, level,
+                                                      feedback == L"PENDING" ? E_PENDING : reason);
+    }
+    if (SUCCEEDED(result)) return;
+    controlFeedbackIssue_ = L"主控 #" + std::to_wstring(id) + L" " +
+        errorText(L"控制反馈不可用，请以被控端显示的权限为准", result);
+    OutputDebugStringW((controlFeedbackIssue_ + L"\n").c_str());
 }
 
 bool Sharer::restrictToView(IRDPSRAPIAttendee* attendee) {
@@ -135,6 +142,7 @@ void Sharer::onEvent(DISPID event, const DISPPARAMS& parameters) {
             if (id == requestId_) {
                 requestId_ = -1;
                 requested_.reset();
+                controlFeedback(attendee.get(), id, L"VIEW", S_OK);
             }
         } else if (level == CTRL_LEVEL_INTERACTIVE) {
             if (id == controlId_ && !changingControl_) {
@@ -173,10 +181,14 @@ HRESULT Sharer::toggleControl() {
     if (!revoke && FAILED(result) && id == requestId_) restrictToView(attendee.get());
     changingControl_ = false;
 
-    if (revoke && id == controlId_ && SUCCEEDED(result)) {
-        controlId_ = -1;
-        granted_.reset();
-        controlFeedback(attendee.get(), id, L"VIEW", S_OK);
+    if (revoke && id == controlId_) {
+        if (SUCCEEDED(result)) {
+            controlId_ = -1;
+            granted_.reset();
+            controlFeedback(attendee.get(), id, L"VIEW", S_OK);
+        } else {
+            controlFeedback(attendee.get(), id, L"ERROR", result);
+        }
     } else if (!revoke && id == requestId_) {
         requestId_ = -1;
         requested_.reset();
@@ -210,6 +222,7 @@ std::wstring Sharer::status() const {
     if (granted_) text += L"，控制者 #" + std::to_wstring(controlId_);
     if (requested_) text += L"，#" + std::to_wstring(requestId_) + L" 申请控制";
     if (!controlError_.empty()) text += L"  " + controlError_;
+    if (!controlFeedbackIssue_.empty()) text += L"  " + controlFeedbackIssue_;
     if (!diagnostics_.error().empty()) text += L"  " + diagnostics_.error();
     return text;
 }
@@ -225,6 +238,7 @@ void Sharer::close() {
     viewers_ = 0;
     unsafe_ = changingControl_ = false;
     controlError_.clear();
+    controlFeedbackIssue_.clear();
     controlId_ = requestId_ = -1;
     monitors_.clear();
 }

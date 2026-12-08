@@ -47,9 +47,9 @@ std::wstring snapshot() {
 const wchar_t* controlText(std::wstring_view type) {
     if (type == L"BUSY") return L"被控端已有控制者或待处理申请，本次控制申请被拒绝。";
     if (type == L"PENDING") return L"控制申请正在等待被控端批准。";
-    if (type == L"GRANTED") return L"被控端已授权键鼠控制。";
-    if (type == L"VIEW") return L"当前仅可观看，被控端已收回控制权。";
-    if (type == L"ERROR") return L"被控端无法授予控制权。";
+    if (type == L"GRANTED") return L"最近一次反馈：被控端已授权键鼠控制。";
+    if (type == L"VIEW") return L"最近一次反馈：当前仅可观看。";
+    if (type == L"ERROR") return L"被控端未能更改控制权，请向被控端确认当前权限。";
     return L"";
 }
 
@@ -95,7 +95,7 @@ void Diagnostics::receive(const DISPPARAMS& args, bool sharing) {
     if (body.find(L'\0') != std::wstring_view::npos) return;
     const auto protocol = takeWord(body);
     if (!sharing && protocol == L"C2") {
-        if (const auto* notice = controlText(body); *notice) controlNotice_ = notice;
+        setControlNotice(body);
         return;
     }
     if (protocol != L"D2") return;
@@ -108,6 +108,25 @@ void Diagnostics::receive(const DISPPARAMS& args, bool sharing) {
     } else {
         receiveReply(type, id, body);
     }
+}
+
+void Diagnostics::setControlNotice(std::wstring_view state) {
+    if (const auto* notice = controlText(state); *notice) {
+        controlNotice_ = notice;
+        controlPending_ = state == L"PENDING";
+    }
+}
+
+void Diagnostics::receiveControlResponse(const DISPPARAMS& args) {
+    if (args.cArgs != 3 || args.cNamedArgs || !args.rgvarg ||
+        args.rgvarg[0].vt != VT_I4 || args.rgvarg[1].vt != VT_I4) return;
+    const HRESULT reason = args.rgvarg[0].lVal;
+    const long level = args.rgvarg[1].lVal;
+    if (reason == E_PENDING) setControlNotice(L"PENDING");
+    else if (reason == HRESULT_FROM_WIN32(ERROR_BUSY)) setControlNotice(L"BUSY");
+    else if (FAILED(reason)) setControlNotice(L"ERROR");
+    else if (level == CTRL_LEVEL_INTERACTIVE) setControlNotice(L"GRANTED");
+    else if (level == CTRL_LEVEL_VIEW) setControlNotice(L"VIEW");
 }
 
 HRESULT Diagnostics::send(const std::wstring& text, long attendee) {
@@ -226,5 +245,6 @@ void Diagnostics::close() {
     report_.clear();
     notice_.clear();
     controlNotice_.clear();
+    controlPending_ = false;
     error_.clear();
 }

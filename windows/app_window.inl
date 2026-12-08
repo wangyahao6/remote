@@ -5,11 +5,8 @@ void App::onViewer(DISPID id, const DISPPARAMS& values) {
         connected = true;
         viewerStatus = L"桌面已连接。键鼠控制须由被控端批准。";
         if (!viewer.diagnostics().available()) viewerStatus += L"  " + viewer.diagnostics().error();
-    } else if (id == DISPID_RDPSRAPI_EVENT_ON_CTRLLEVEL_CHANGE_RESPONSE && values.cArgs == 3 &&
-               values.rgvarg && values.rgvarg[0].vt == VT_I4 && FAILED(values.rgvarg[0].lVal)) {
-        controlStatus = values.rgvarg[0].lVal == HRESULT_FROM_WIN32(ERROR_BUSY)
-            ? L"被控端已有控制者或待处理申请，本次申请被拒绝。"
-            : L"被控端拒绝了控制申请。";
+    } else if (id == DISPID_RDPSRAPI_EVENT_ON_CTRLLEVEL_CHANGE_RESPONSE) {
+        viewer.diagnostics().receiveControlResponse(values);
     } else if (id == DISPID_RDPSRAPI_EVENT_ON_VIEWER_DISCONNECTED ||
                id == DISPID_RDPSRAPI_EVENT_ON_VIEWER_CONNECTFAILED) {
         connected = false;
@@ -83,7 +80,13 @@ void App::update() {
     channel.tick();
     if (!sharing) {
         auto notice = channel.takeControlNotice();
-        if (!notice.empty()) controlStatus = std::move(notice);
+        if (!notice.empty()) {
+            controlStatus = std::move(notice);
+            controlFeedbackDeadline = channel.controlPending() ? GetTickCount64() + 45000 : 0;
+        } else if (controlFeedbackDeadline && GetTickCount64() >= controlFeedbackDeadline) {
+            controlStatus = L"尚未收到控制结果，请向被控端确认当前权限。";
+            controlFeedbackDeadline = 0;
+        }
         notice = channel.takeNotice();
         if (!notice.empty() && !viewerEnded) viewerStatus = std::move(notice);
         auto report = viewer.diagnostics().takeReport();

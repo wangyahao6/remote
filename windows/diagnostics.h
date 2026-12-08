@@ -46,6 +46,8 @@ public:
     HRESULT control(long attendee, const wchar_t* status);
     std::wstring takeReport() { return std::exchange(report_, {}); }
     std::wstring takeNotice() { return std::exchange(notice_, {}); }
+    void receiveControlResponse(const DISPPARAMS& args);
+    bool controlPending() const { return controlPending_; }
     std::wstring takeControlNotice() { return std::exchange(controlNotice_, {}); }
     void close();
 
@@ -54,6 +56,7 @@ private:
     HRESULT complete(const wchar_t* type, const std::wstring& payload = {});
     void receiveRequest(std::wstring_view type, unsigned long long id, long from);
     void receiveReply(std::wstring_view type, unsigned long long id, std::wstring_view payload);
+    void setControlNotice(std::wstring_view state);
     void logFailure(const wchar_t* action, HRESULT result);
 
     Com<IRDPSRAPIVirtualChannel> channel_;
@@ -64,5 +67,6 @@ private:
     ULONGLONG replyDeadline_ = 0;
     unsigned long long requestId_ = 0;
     Task outgoing_ = Task::report;
+    bool controlPending_ = false;
     std::wstring report_, notice_, controlNotice_, error_;
 };

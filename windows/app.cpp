@@ -35,6 +35,7 @@ struct App {
     Sharer sharer;
     Viewer viewer;
     std::wstring viewKey, viewerStatus, controlStatus, diagnosticReport;
+    ULONGLONG controlFeedbackDeadline = 0;
     bool active = false, connected = false, viewerEnded = false, opening = false;
 
     HWND child(const wchar_t* type, const wchar_t* label, DWORD style, int x, int y,
@@ -186,6 +187,7 @@ struct App {
         active = connected = viewerEnded = false;
         viewerStatus.clear();
         controlStatus.clear();
+        controlFeedbackDeadline = 0;
         viewKey.clear();
         diagnosticReport.clear();
     }
@@ -201,8 +203,15 @@ struct App {
             break;
         case controlId: {
             HRESULT result = sharing ? sharer.toggleControl() : viewer.requestControl();
-            if (FAILED(result)) show(errorText(L"控制操作失败", result));
-            else if (!sharing) controlStatus = L"已提交控制申请，请等待被控端批准。";
+            if (sharing) {
+                if (FAILED(result)) show(errorText(L"控制操作失败", result));
+            } else if (SUCCEEDED(result)) {
+                controlStatus = L"已提交控制申请，请等待被控端批准。";
+                controlFeedbackDeadline = GetTickCount64() + 8000;
+            } else {
+                controlStatus = errorText(L"无法发送控制申请", result);
+                controlFeedbackDeadline = 0;
+            }
             refreshButtons();
             break;
         }

@@ -30,7 +30,7 @@ private:
     long requestId_ = -1;
     long viewers_ = 0;
     bool changingControl_ = false, unsafe_ = false;
-    std::wstring controlError_;
+    std::wstring controlError_, controlFeedbackIssue_;
     bool open_ = false;
     size_t monitor_ = 0;
     std::vector<RECT> monitors_;
