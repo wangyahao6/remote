@@ -1,0 +1,9 @@
+build/
+build-*/
+*.exe
+*.obj
+*.o
+.DS_Store
+.vs/
+.vscode/
+*.user
